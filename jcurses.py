@@ -123,9 +123,9 @@ class jcurses:
                     self.spacerem += 1
                     self.stdout_buf_b += b"\010"
                     insertion_pos = len(self.buf[1]) - self.focus - 1
-                    self.buf[
-                        1
-                    ] = f"{self.buf[1][:insertion_pos]}{self.buf[1][insertion_pos + 1 :]}"  # backend
+                    self.buf[1] = (
+                        f"{self.buf[1][:insertion_pos]}{self.buf[1][insertion_pos + 1 :]}"  # backend
+                    )
                     self.stdout_buf_b += bytes(
                         f"{self.buf[1][insertion_pos:]} {ESCK}{str(len(self.buf[1][insertion_pos:]) + 1)}D",
                         CONV,
@@ -154,7 +154,7 @@ class jcurses:
         self._flush_to_bytes()
         if self._sw_cursor_tick:
             self._sw_curs_restore()
-        self.stdout_buf_b += self.buf[1][len(self.buf[1])-self.focus:]
+        self.stdout_buf_b += self.buf[1][len(self.buf[1]) - self.focus :]
         self.focus = 0
         self._auto_flush()
 
@@ -181,9 +181,9 @@ class jcurses:
                     self.focus -= 1
                 else:
                     insertion_pos = len(self.buf[1]) - self.focus
-                    self.buf[
-                        1
-                    ] = f"{self.buf[1][:insertion_pos]}{self.buf[1][insertion_pos + 1 :]}"  # backend
+                    self.buf[1] = (
+                        f"{self.buf[1][:insertion_pos]}{self.buf[1][insertion_pos + 1 :]}"  # backend
+                    )
                     self.stdout_buf_b += bytes(
                         f"{self.buf[1][insertion_pos:]} {ESCK}{str(len(self.buf[1][insertion_pos:]) + 1)}D",
                         CONV,
@@ -213,7 +213,7 @@ class jcurses:
 
         2K Clears the line and 0G sends us to it's start.
         """
-        #clstr = bytes(f"{ESCK}2K{ESCK}0G", CONV)
+        # clstr = bytes(f"{ESCK}2K{ESCK}0G", CONV)
         clstr = b"\r\033[K"
         if not direct:
             self._flush_to_bytes()
@@ -252,115 +252,82 @@ class jcurses:
         """
         if hasattr(self.console, "size"):
             return self.console.size
-        res = False
-        strr = ""
-        cc = None
-        resi = []
-        prt = None
         try:
-            # clearing stdin in case of fast pasting
             self.rem_gib()
 
             for i in range(3):
                 self.get_hw(i)
 
-            tm = monotonic()
-            while (monotonic() - tm < timeout) and (len(resi) != 2):
-                if self.console.in_waiting:
-                    cc = str(self.console.read(1), CONV)
-                    if cc == "\x1b":
-                        cc = str(self.console.read(1), CONV)
-                        if cc == "[":
-                            prt = ""
-                            while monotonic() - tm < timeout:
-                                cc = str(self.console.read(1), CONV)
-                                if cc.isdigit():
-                                    prt += cc
-                                elif cc == ";":
-                                    resi.append(int(prt))
-                                    break
-                                else:
-                                    tm += 2 * timeout
-                            prt = ""
-                            while monotonic() - tm < timeout:
-                                cc = str(self.console.read(1), CONV)
-                                if cc.isdigit():
-                                    prt += cc
-                                elif cc == "R":
-                                    resi.append(int(prt))
-                                    break
-                                else:
-                                    tm += 2 * timeout
-            if len(resi) == 2:
-                res = resi
-                # Let's also update the move bookmarks.
-                self.ctx_dict["bottom_left"] = [res[0], 1]
-                self.ctx_dict["line_len"] = res[1]
-                if ("permit_pos" not in self.trigger_dict) or self.trigger_dict[
-                    "permit_pos"
-                ]:
-                    tmppos = self.detect_pos()
-                    if tmppos is not None:
-                        self.spacerem = res[1] - tmppos[1]
-            else:
+            size = self._read_cursor_report(monotonic() + timeout)
+            if size is None:
                 self.console.reset_input_buffer()
-        except KeyboardInterrupt:
+                return False
+            self.ctx_dict["bottom_left"] = [size[0], 1]
+            self.ctx_dict["line_len"] = size[1]
+            if self.trigger_dict is not None and self.trigger_dict.get(
+                "permit_pos", True
+            ):
+                position = self.detect_pos()
+                if position is not None:
+                    self.spacerem = size[1] - position[1]
+            return size
+        except (KeyboardInterrupt, OSError):
             pass
-        except:
-            pass
-        del strr, cc, resi, prt, timeout
-        return res
+        return False
 
     def detect_pos(self) -> list:
-        """
-        detect cursor position, returns [rows, collumns]
-        """
+        """Return the terminal's cursor position as [row, column], if reported."""
+        self.rem_gib()
+        self.get_hw(1)
+        return self._read_cursor_report(monotonic() + 1)
 
-        res = None
-        st = monotonic()
-        while monotonic()-st < 1:
-            try:
-                strr = ""
-
-                # clearing stdin in case of fast pasting
-                self.rem_gib()
-
-                self.get_hw(1)  # we need an empty stdin for this
-                while (not strr.endswith("R")) and monotonic()-st < 1:
-                    strr += str(self.console.read(1), CONV)
-                strr = strr[2:-1]  # this is critical as find will break with <esc>.
-                res = [int(strr[: strr.find(";")]), int(strr[strr.find(";") + 1 :])]
-                del strr
-                break
-            except ValueError:
-                pass
-        return res
+    def _read_cursor_report(self, deadline):
+        report = b""
+        while monotonic() < deadline:
+            if not self.console.in_waiting:
+                if not getattr(self.console, "connected", True):
+                    break
+                sleep(0.001)
+                continue
+            char = self.console.read(1)
+            if not char:
+                continue
+            if char == b"\x1b":
+                report = char
+            elif report == b"\x1b" and char == b"[":
+                report += char
+            elif report.startswith(b"\x1b[") and char == b"R":
+                row, separator, column = report[2:].partition(b";")
+                if separator and row.isdigit() and column.isdigit():
+                    return [int(row), int(column)]
+                report = b""
+            elif (
+                report.startswith(b"\x1b[")
+                and char in b"0123456789;"
+                and len(report) < 16
+            ):
+                report += char
+            else:
+                report = b""
+        return None
 
     def rem_gib(self) -> None:
         """
         remove gibberrish from stdin when we need to read ansi escape codes
         """
 
-        d = True  # done
-        got = False  # we got at least a few
-
-        while d:
+        while True:
             n = self.console.in_waiting
-            if n:
-                got = True
-                if self.stdin_buf is None:
-                    self.stdin_buf = self.console.read(n)
-                else:
-                    self.stdin_buf += self.console.read(n)
-                if got:
-                    sleep(0.0003)
-                    """
-                    'Nough time for at least a few more bytes to come, do not change
-                    Without it, the captures right after, would recieve all the garbage
-                    """
+            if not n:
+                break
+            data = self.console.read(n)
+            if not data:
+                break
+            if self.stdin_buf is None:
+                self.stdin_buf = data
             else:
-                d = False
-        del n, d, got
+                self.stdin_buf += data
+            sleep(0.0003)
 
     def get_hw(self, act):
         """
@@ -407,7 +374,7 @@ class jcurses:
             if self.stdin_buf is not None:
                 i = self.stdin_buf
             else:
-                self.stdin_buf = self.console.read(n)
+                self.stdin_buf = self.console.read(n) or b""
                 i = self.stdin_buf
                 try:
                     for charr in i:
@@ -509,12 +476,15 @@ class jcurses:
         segmented = False
         self.buf[0] = 0
         self.termline()
-        while (not self.softquit):
+        while not self.softquit:
             try:
                 while not self.softquit:
                     try:
                         while not self.softquit:
-                            if hasattr(self.console, "display") and monotonic() - self._sw_cursor_time > 0.4:
+                            if (
+                                hasattr(self.console, "display")
+                                and monotonic() - self._sw_cursor_time > 0.4
+                            ):
                                 if not self._sw_cursor_tick:
                                     self.console.write(b"_\010")
                                     self._sw_cursor_tick = True
@@ -554,7 +524,9 @@ class jcurses:
                                     if self.focus:
                                         if self._sw_cursor_tick:
                                             self._sw_curs_restore()
-                                        self.console.write(self.buf[1][len(self.buf[1])-self.focus:])
+                                        self.console.write(
+                                            self.buf[1][len(self.buf[1]) - self.focus :]
+                                        )
                                         self.console.write(b"\010" * (self.focus - 1))
                                         self.focus -= 1
                                 elif self.trigger_dict["rest"] == "stack" and (
@@ -698,7 +670,7 @@ class jcurses:
     def _sw_curs_restore(self) -> None:
         replc = b" "
         if self.focus:
-            replc = bytes(self.buf[1][len(self.buf[1])-self.focus], CONV)
+            replc = bytes(self.buf[1][len(self.buf[1]) - self.focus], CONV)
         self.console.write(replc + b"\010")
         self._sw_cursor_tick = False
         self._sw_cursor_time = monotonic()
