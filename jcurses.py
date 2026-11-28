@@ -520,6 +520,12 @@ class jcurses:
                                             self._sw_curs_restore()
                                         self.console.write(b"\010")
                                         self.focus += 1
+                                        if hasattr(self.console, "display"):
+                                            # force the cursor to its visible
+                                            # state (soft-cursor displays only)
+                                            self.console.write(b"_\010")
+                                            self._sw_cursor_tick = True
+                                            self._sw_cursor_time = monotonic()
                                 elif i == "right":
                                     if self.focus:
                                         if self._sw_cursor_tick:
@@ -529,6 +535,12 @@ class jcurses:
                                         )
                                         self.console.write(b"\010" * (self.focus - 1))
                                         self.focus -= 1
+                                        if hasattr(self.console, "display"):
+                                            # force the cursor to its visible
+                                            # state (soft-cursor displays only)
+                                            self.console.write(b"_\010")
+                                            self._sw_cursor_tick = True
+                                            self._sw_cursor_time = monotonic()
                                 elif self.trigger_dict["rest"] == "stack" and (
                                     self.trigger_dict["rest_a"] == "common"
                                     and not (
